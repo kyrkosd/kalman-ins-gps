@@ -25,3 +25,16 @@ target_link_libraries(kalman_sim PRIVATE Eigen3::Eigen)
 set_target_properties(kalman_sim PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
+
+add_executable(kalman_test
+    src/test_kalman.cpp
+    src/kalman_filter.cpp
+    src/sensor_models.cpp
+)
+target_include_directories(kalman_test PRIVATE include)
+target_link_libraries(kalman_test PRIVATE Eigen3::Eigen)
+
+enable_testing()
+add_test(NAME kalman_unit_tests
+         COMMAND kalman_test
+         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
