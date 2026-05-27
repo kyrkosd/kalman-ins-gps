@@ -15,7 +15,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 
-CSV_PATH = os.path.join("results", "sim_output.csv")
+CSV_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join("results", "sim_output.csv")
 OUT_PATH = os.path.join("results", "trajectory.png")
 
 

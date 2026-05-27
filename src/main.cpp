@@ -28,7 +28,7 @@ static TrueState circle_truth(double t, double radius, double omega) {
     };
 }
 
-int main() {
+int main() try {
     // ---- Simulation parameters ----
     const double dt           = 0.1;    // 10 Hz IMU
     const double total_time   = 60.0;   // seconds
@@ -63,26 +63,38 @@ int main() {
     GPSSimulator gps(sigma_gps);
 
     // ---- CSV ----
-    std::ofstream csv("results/sim_output.csv");
+    // Try results/ first; fall back to %TEMP% (e.g. when CFA blocks OneDrive writes)
+    auto open_csv = [](const std::string& path) {
+        return std::ofstream(path);
+    };
+    std::string csv_path = "results/sim_output.csv";
+    std::ofstream csv = open_csv(csv_path);
     if (!csv.is_open()) {
-        throw std::runtime_error("Could not open results/sim_output.csv — "
-                                 "run the executable from the project root.");
+        const char* tmp = std::getenv("TEMP");
+        csv_path = tmp ? (std::string(tmp) + "\\sim_output.csv")
+                       : "sim_output.csv";
+        csv = open_csv(csv_path);
     }
+    if (!csv.is_open()) {
+        throw std::runtime_error("Could not open output CSV in results/ or TEMP.");
+    }
+    std::cout << "Output: " << csv_path << "\n";
     csv << std::fixed << std::setprecision(6);
     csv << "t,"
            "true_px,true_py,true_vx,true_vy,"
            "est_px,est_py,est_vx,est_vy,"
            "std_px,std_py,"
-           "gps_available,gps_meas_px,gps_meas_py\n";
+           "gps_available,gps_meas_px,gps_meas_py,nis,spoofed\n";
 
     // ---- Console header ----
     std::cout << std::fixed;
     std::cout << "Simulation: " << total_time << " s  dt=" << dt << " s  "
               << "GPS outage: [" << outage_start << ", " << outage_end << "] s\n\n";
-    std::cout << "     t  |  pos_err (m)  |  std_px (m)  | GPS\n";
-    std::cout << "--------+---------------+--------------+-----\n";
+    std::cout << "     t  |  pos_err (m)  |  std_px (m)  | GPS    |  NIS\n";
+    std::cout << "--------+---------------+--------------+--------+-------\n";
 
     // ---- Main loop ----
+    bool needs_reacq = false;  // set during outage, cleared on first GPS epoch after
     for (int i = 1; i <= n_steps; ++i) {
         const double t = i * dt;
 
@@ -102,9 +114,31 @@ int main() {
 
         MeasVec true_pos;
         true_pos << truth.px, truth.py;
-        const auto gps_meas = gps.measure(true_pos, gps_on);
+        auto gps_meas = gps.measure(true_pos, gps_on);
 
-        if (gps_meas) kf.update(*gps_meas);
+        // Inject a spoofed GPS fix at t=50s: 100 m offset in both axes
+        const bool spoofed = (gps_on && std::abs(t - 50.0) < dt * 0.5);
+        if (spoofed && gps_meas) {
+            (*gps_meas)(0) += 100.0;
+            (*gps_meas)(1) += 100.0;
+        }
+
+        // Track whether we need a reacquisition correction on the next GPS epoch
+        if (gps_denied) needs_reacq = true;
+
+        // GPS reacquisition: P underestimates true drift after a long outage.
+        // Inflate position uncertainty on the first GPS epoch back so chi-squared
+        // accepts the honest fix and the Kalman gain aggressively corrects position.
+        if (needs_reacq && !gps_denied && gps_epoch) {
+            kf.admitPositionUncertainty(30.0);
+            needs_reacq = false;
+        }
+
+        // tryUpdate computes NIS first; rejects and returns false if suspicious
+        bool update_accepted = false;
+        if (gps_meas) {
+            update_accepted = kf.tryUpdate(*gps_meas);
+        }
 
         // Extract estimates
         const StateVec est  = kf.state();
@@ -113,31 +147,40 @@ int main() {
         const double std_py = std::sqrt(std::max(cov(1,1), 0.0));
 
         // Log row
+        const double nis = gps_meas ? kf.lastNIS() : 0.0;
         csv << t << ","
             << truth.px << "," << truth.py << ","
             << truth.vx << "," << truth.vy << ","
             << est(0)   << "," << est(1)   << ","
             << est(2)   << "," << est(3)   << ","
             << std_px   << "," << std_py   << ","
-            << (gps_on ? 1 : 0) << ",";
+            << (update_accepted ? 1 : 0) << ",";
 
         if (gps_meas) {
-            csv << (*gps_meas)(0) << "," << (*gps_meas)(1) << "\n";
+            csv << (*gps_meas)(0) << "," << (*gps_meas)(1);
         } else {
-            csv << "nan,nan\n";
+            csv << "nan,nan";
         }
+        csv << "," << nis << "," << (spoofed ? 1 : 0) << "\n";
 
-        // Console: print at GPS cadence so output isn't overwhelming
+        // Console: print at GPS cadence
         if (gps_epoch) {
             const double pos_err = std::hypot(est(0) - truth.px, est(1) - truth.py);
+            std::string gps_tag = gps_denied    ? "DENIED"
+                                : !update_accepted ? "REJECT"
+                                :                    "ok    ";
             std::cout << std::setw(6) << std::setprecision(1) << t << " s"
                       << "  |  " << std::setw(9) << std::setprecision(3) << pos_err
                       << "     |  " << std::setw(8) << std::setprecision(3) << std_px
-                      << "     | " << (gps_denied ? "DENIED" : "ok") << "\n";
+                      << "     | " << gps_tag
+                      << "  |  " << std::setprecision(2) << nis << "\n";
         }
     }
 
     csv.close();
-    std::cout << "\nWrote results/sim_output.csv\n";
+    std::cout << "\nWrote " << csv_path << "\n";
     return 0;
+} catch (const std::exception& e) {
+    std::cerr << "\nFATAL: " << e.what() << "\n";
+    return 1;
 }
