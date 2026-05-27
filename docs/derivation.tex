@@ -1,0 +1,239 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{geometry}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\geometry{margin=2.5cm}
+
+\title{Mathematical Derivation\\[0.4em]
+       \large Kalman Filter for INS/GPS Sensor Fusion}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\bigskip
+
+% -----------------------------------------------------------------------
+\section{Problem Statement}
+
+A vehicle moves in 2D. Two sensors are available:
+\begin{itemize}
+  \item \textbf{IMU} (accelerometer): measures acceleration at 10\,Hz,
+        corrupted by white noise and a slowly drifting bias.
+  \item \textbf{GPS}: measures position at 1\,Hz, corrupted by white
+        Gaussian noise; may be unavailable or spoofed.
+\end{itemize}
+
+Goal: compute the minimum-mean-square-error (MMSE) estimate of position
+and velocity at every IMU timestep.
+
+% -----------------------------------------------------------------------
+\section{State Vector}
+
+\[
+  \mathbf{x} = \begin{bmatrix} p_x & p_y & v_x & v_y \end{bmatrix}^T
+\]
+
+Attitude and accelerometer bias are not modelled (4-state filter).
+Adding them yields the 6-state and 9-state variants used in real INS.
+
+% -----------------------------------------------------------------------
+\section{Continuous-Time Dynamics}
+
+\[
+  \dot{\mathbf{x}} = F_c\,\mathbf{x} + B_c\,\mathbf{u} + G\,\mathbf{w}(t)
+\]
+
+\[
+  F_c = \begin{bmatrix}0&0&1&0\\0&0&0&1\\0&0&0&0\\0&0&0&0\end{bmatrix},\quad
+  B_c = G = \begin{bmatrix}0&0\\0&0\\1&0\\0&1\end{bmatrix}
+\]
+
+$\mathbf{u}=[a_x,a_y]^T$ is the IMU-measured acceleration;
+$\mathbf{w}(t)\sim\mathcal{N}(0,qI)$ is white noise with spectral
+density $q$\,(m$^2$/s$^5$) representing unmodelled accelerations.
+
+% -----------------------------------------------------------------------
+\section{Discretisation}
+
+\subsection{State Transition Matrix $F$}
+
+The exact solution uses the matrix exponential
+$e^{F_c\Delta t}$. Since $F_c^2=0$ the series terminates:
+
+\[
+  F = e^{F_c\Delta t} = I + F_c\Delta t =
+  \begin{bmatrix}1&0&\Delta t&0\\0&1&0&\Delta t\\0&0&1&0\\0&0&0&1\end{bmatrix}
+\]
+
+\subsection{Control Input Matrix $B$}
+
+\[
+  B = \int_0^{\Delta t} e^{F_c\tau}B_c\,d\tau
+    = \begin{bmatrix}
+        \tfrac{1}{2}\Delta t^2 & 0 \\
+        0 & \tfrac{1}{2}\Delta t^2 \\
+        \Delta t & 0 \\
+        0 & \Delta t
+      \end{bmatrix}
+\]
+
+The discrete model is:
+\[
+  \mathbf{x}_{k+1} = F\mathbf{x}_k + B\mathbf{u}_k + \mathbf{w}_k
+\]
+
+% -----------------------------------------------------------------------
+\section{Process Noise Covariance $Q$}
+
+\subsection{General Formula}
+
+\[
+  Q = \int_0^{\Delta t} e^{F_c\tau}\,G\,qI\,G^T e^{F_c^T\tau}\,d\tau
+\]
+
+\subsection{Higher-Order Noise Model (Jerk-Driven)}
+
+The implementation uses a 3-state model $[p,v,a]$ with white noise on
+\emph{jerk}. The noise input column is
+
+\[
+  e^{F_c^{(3)}\tau}G^{(3)}\big|_{\rm 1D}
+  = \begin{bmatrix}\tau^2/2\\\tau\\1\end{bmatrix}
+\]
+
+Integrating the outer product and extracting the $[p,v]$ block:
+
+\[
+  Q_{1D}^{[p,v]} = q\begin{bmatrix}\Delta t^5/20 & \Delta t^4/8\\
+                                    \Delta t^4/8  & \Delta t^3/3\end{bmatrix}
+\]
+
+Extending to 2D (axes decouple):
+
+\[
+  \boxed{
+    Q = q\begin{bmatrix}
+          \Delta t^5/20 & 0            & \Delta t^4/8 & 0            \\
+          0            & \Delta t^5/20 & 0            & \Delta t^4/8 \\
+          \Delta t^4/8 & 0            & \Delta t^3/3 & 0            \\
+          0            & \Delta t^4/8 & 0            & \Delta t^3/3
+        \end{bmatrix}
+  }
+\]
+
+% -----------------------------------------------------------------------
+\section{Kalman Filter as Bayesian Inference}
+
+The filter maintains the Gaussian belief
+$p(\mathbf{x}_k\mid\mathbf{z}_{1:k})=\mathcal{N}(\hat{\mathbf{x}}_{k|k},P_{k|k})$.
+
+\medskip\noindent\textbf{Predict} (propagate prior through dynamics):
+
+\[
+  \hat{\mathbf{x}}_{k+1|k} = F\hat{\mathbf{x}}_{k|k} + B\mathbf{u}_k
+  \qquad
+  P_{k+1|k} = FP_{k|k}F^T + Q
+\]
+
+\medskip\noindent\textbf{Update} (multiply prior by Gaussian likelihood and
+renormalise — exact for linear-Gaussian systems).
+
+% -----------------------------------------------------------------------
+\section{Derivation of the Kalman Gain}
+
+The measurement model ($H$ extracts position):
+\[
+  \mathbf{z}_k = H\mathbf{x}_k + \mathbf{v}_k,\quad
+  \mathbf{v}_k\sim\mathcal{N}(0,R),\quad
+  H=\begin{bmatrix}1&0&0&0\\0&1&0&0\end{bmatrix}
+\]
+
+Assume a linear corrector $\hat{\mathbf{x}}_{k+1|k+1}=\hat{\mathbf{x}}_{k+1|k}+K\mathbf{y}$
+where $\mathbf{y}=\mathbf{z}-H\hat{\mathbf{x}}_{k+1|k}$ is the \textit{innovation}.
+The updated covariance is:
+
+\[
+  P = (I-KH)\,P_{\rm pred}\,(I-KH)^T + KRK^T
+\]
+
+Minimise $\mathrm{tr}(P)$ by setting $\partial\,\mathrm{tr}(P)/\partial K=0$:
+
+\[
+  -2(I-KH)P_{\rm pred}H^T + 2KR = 0
+  \implies
+  K\underbrace{(HP_{\rm pred}H^T+R)}_{S} = P_{\rm pred}H^T
+\]
+
+\[
+  \boxed{K = P_{\rm pred}H^T S^{-1},\qquad S=HP_{\rm pred}H^T+R}
+\]
+
+% -----------------------------------------------------------------------
+\section{Joseph Form — Numerical Stability}
+
+At the optimal $K$, the covariance update simplifies to $(I-KH)P_{\rm pred}$.
+In floating-point arithmetic this form accumulates asymmetry and eventually
+loses positive-definiteness.
+
+The \textbf{Joseph form} is algebraically identical at the optimal $K$
+but self-adjoint by construction:
+
+\[
+  \boxed{P = (I-KH)\,P_{\rm pred}\,(I-KH)^T + KRK^T}
+\]
+
+\noindent\textit{Proof of equivalence.} Using $KS=P_{\rm pred}H^T$:
+
+\begin{align*}
+  (I-KH)P_{\rm pred}(I-KH)^T+KRK^T
+  &= P_{\rm pred} - KHP_{\rm pred} - P_{\rm pred}H^TK^T + K(HP_{\rm pred}H^T+R)K^T\\
+  &= P_{\rm pred} - KHP_{\rm pred} - P_{\rm pred}H^TK^T + KSK^T\\
+  &= P_{\rm pred} - KHP_{\rm pred} - KSK^T + KSK^T\\
+  &= (I-KH)P_{\rm pred} \qquad\square
+\end{align*}
+
+% -----------------------------------------------------------------------
+\section{Chi-Squared Innovation Test}
+
+Under correct models, the Normalised Innovation Squared (NIS) follows:
+
+\[
+  \Lambda_k = \mathbf{y}_k^T S_k^{-1} \mathbf{y}_k \;\sim\; \chi^2(n_z)
+\]
+
+where $n_z=2$ (GPS measures position only).
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+  \toprule
+  Threshold & Probability & Interpretation \\
+  \midrule
+  $\Lambda>5.991$  & 95\,\%   & 1-in-20 outlier \\
+  $\Lambda>9.210$  & 99\,\%   & 1-in-100 outlier \\
+  $\Lambda>13.816$ & 99.9\,\% & Likely spoofed or faulty \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The implementation rejects measurements with $\Lambda>13.816$.
+
+% -----------------------------------------------------------------------
+\begin{thebibliography}{9}
+\bibitem{labbe}
+  R.~Labbe, \textit{Kalman and Bayesian Filters in Python}, 2020.
+
+\bibitem{groves}
+  P.\,D.~Groves,
+  \textit{Principles of GNSS, Inertial, and Multisensor Navigation Systems},
+  2nd ed., Artech House, 2013.
+
+\bibitem{barshalom}
+  Y.~Bar-Shalom, X.\,R.~Li, T.~Kirubarajan,
+  \textit{Estimation with Applications to Tracking and Navigation},
+  Wiley, 2001.
+\end{thebibliography}
+
+\end{document}
