@@ -15,7 +15,9 @@ A C++17 implementation of a discrete Kalman filter that fuses Inertial Navigatio
 | First fix after outage (t = 41 s) | 8.1 m |
 | Settled post-outage | 6 – 7 m (residual IMU bias) |
 
-The residual error after GPS restoration is the honest limitation of a 4-state filter: accumulated IMU bias is not directly observable from position-only measurements. A 6-state filter (augmenting the state with accelerometer bias) would correct this.
+The residual error after GPS restoration is the honest limitation of a 4-state filter. During the 20-second outage, the IMU bias random-walks away from zero. When GPS returns it corrects the *position* error, but the bias remains embedded in the velocity estimate and causes the filter to slowly drift again. A 6-state filter that augments the state with `[bx, by]` accelerometer biases would make the bias directly observable and eliminate the residual drift.
+
+Full mathematical derivation (discretisation, Kalman gain, Joseph form, Q derivation from first principles): [docs/derivation.md](docs/derivation.md)
 
 ---
 
@@ -195,7 +197,7 @@ All parameters are constants at the top of `src/main.cpp` and are easy to tune:
 
 - **Bias state augmentation** — add `[bx, by]` accelerometer biases to the state vector (6-state filter). The filter can then estimate and correct for the bias from position measurements alone, eliminating the post-outage residual error seen here.
 - **Extended Kalman Filter (EKF)** — add heading angle `ψ` and angular rate to the state, making the body-to-navigation frame rotation nonlinear. Linearise with Jacobians. This is structurally identical to what flies inside real aircraft navigation systems.
-- **Chi-squared innovation test (GPS spoofing detection)** — at each GPS update, compute the normalised innovation squared `y^T · S^{-1} · y`. Under correct operation this follows a χ²(2) distribution. Measurements that exceed a threshold (e.g. the 99.9th percentile) are flagged as potential spoofs and rejected.
+- **Chi-squared innovation test (GPS spoofing detection)** — at each GPS update, compute the normalised innovation squared `y^T · S^{-1} · y` (NIS). Under correct operation this follows a χ²(2) distribution. Measurements exceeding the 99.9th percentile (13.816) are flagged as spoofs and the update is skipped. This is implemented — see `KalmanFilter::lastNIS()` and the spoof injection at t = 50 s in `main.cpp`.
 - **NEES consistency test** — run 100 Monte Carlo trials and verify that the normalised estimation error squared stays within its expected χ² bounds ~95% of the time. This is the standard validation method for a Kalman filter and proves that `P` accurately represents the actual error covariance.
 - **3D with quaternion attitude** — extend to 9 states `[p, v, q]` (position, velocity, quaternion). Requires full strapdown INS mechanisation and is the architecture used in missile and aircraft navigation computers.
 
